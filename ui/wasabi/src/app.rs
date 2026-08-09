@@ -2,6 +2,7 @@ use crate::alloc::string::ToString;
 use alloc::format;
 use alloc::rc::Rc;
 use core::cell::RefCell;
+use noli::error::Error as OsError;
 use noli::error::Result as OsResult;
 use noli::prelude::SystemApi;
 use noli::println;
@@ -10,7 +11,23 @@ use noli::sys::wasabi::Api;
 use noli::window::{StringSize, Window};
 use saba_core::browser::Browser;
 use saba_core::constants::*;
+use saba_core::display_item::DisplayItem;
 use saba_core::error::Error;
+use saba_core::http::HttpResponse;
+use saba_core::renderer::layout::computed_style::{FontSize, TextDecoration};
+use saba_core::renderer::layout::layout_object::LayoutPoint;
+
+const SAMPLE_HTML: &str = r#"<html><head><style>
+  h1 { background-color: lightgray; }
+  .note { background-color: orange; color: navy; }
+</style></head><body>
+  <h1>saba</h1>
+  <p>Hello, WasabiOS!</p>
+  <p class="note">Second block sibling, painted below the first.</p>
+</body></html>"#;
+
+static CONTENT_ORIGIN_X: i64 = WINDOW_PADDING;
+static CONTENT_ORIGIN_Y: i64 = TOOLBAR_HEIGHT + WINDOW_PADDING;
 
 #[derive(Debug)]
 pub struct WasabiUI {
@@ -50,23 +67,20 @@ impl WasabiUI {
 
     fn setup(&mut self) -> Result<(), Error> {
         if let Err(error) = self.setup_toolbar() {
-            // OsResult を Error に変換
             return Err(Error::InvalidUI(format!(
                 "failed to initialize a toolbar with error: {:#?}",
                 error
             )));
         }
-        // 画面を更新する
+        self.render_page(SAMPLE_HTML)?;
         self.window.flush();
         Ok(())
     }
 
     fn setup_toolbar(&mut self) -> OsResult<()> {
-        // ツールバーの背景の四角形を描画
         self.window
             .fill_rect(LIGHT_GRAY, 0, 0, WINDOW_WIDTH, TOOLBAR_HEIGHT)?;
 
-        // ツールバーとコンテンツエリアの境目の線を描画
         self.window
             .draw_line(GRAY, 0, TOOLBAR_HEIGHT, WINDOW_WIDTH - 1, TOOLBAR_HEIGHT)?;
         self.window.draw_line(
@@ -80,7 +94,6 @@ impl WasabiUI {
         self.window
             .draw_string(BLACK, 5, 5, "Address:", StringSize::Medium, false)?;
 
-        // アドレスバーの四角形
         self.window
             .fill_rect(WHITE, 70, 2, WINDOW_WIDTH - 74, 2 + ADDRESS_BAR_HEIGHT)?;
 
@@ -105,4 +118,123 @@ impl WasabiUI {
 
         Ok(())
     }
+
+    fn render_page(&mut self, html: &str) -> Result<(), Error> {
+        let raw = format!("HTTP/1.1 200 OK\nContent-Type: text/html\n\n{}", html);
+        let response = HttpResponse::new(raw)?;
+
+        {
+            let page = self.browser.borrow().current_page();
+            page.borrow_mut().receive_response(response);
+        }
+
+        self.paint_content()
+    }
+
+    fn paint_content(&mut self) -> Result<(), Error> {
+        self.window
+            .fill_rect(
+                WHITE,
+                CONTENT_ORIGIN_X,
+                CONTENT_ORIGIN_Y,
+                CONTENT_AREA_WIDTH,
+                CONTENT_AREA_HEIGHT,
+            )
+            .map_err(|e| ui_error("clear content area", e))?;
+
+        let items: alloc::vec::Vec<DisplayItem> =
+            self.browser.borrow().current_page().borrow().display_items();
+
+        for item in &items {
+            self.paint_display_item(item)?;
+        }
+
+        self.window.flush();
+        Ok(())
+    }
+
+    fn paint_display_item(&mut self, item: &DisplayItem) -> Result<(), Error> {
+        match item {
+            DisplayItem::Rect {
+                style,
+                layout_point,
+                layout_size,
+            } => {
+                let (x, y) = to_screen(layout_point);
+                let Some((x, y, w, h)) =
+                    clip_rect(x, y, layout_size.width(), layout_size.height())
+                else {
+                    return Ok(());
+                };
+
+                self.window
+                    .fill_rect(style.background_color().code_u32(), x, y, w, h)
+                    .map_err(|e| ui_error("fill_rect", e))?;
+            }
+
+            DisplayItem::Text {
+                text,
+                style,
+                layout_point,
+            } => {
+                if text.is_empty() {
+                    return Ok(());
+                }
+
+                let (x, y) = to_screen(layout_point);
+                if !is_visible_origin(x, y) {
+                    return Ok(());
+                }
+
+                self.window
+                    .draw_string(
+                        style.color().code_u32(),
+                        x,
+                        y,
+                        text,
+                        string_size(&style.font_size()),
+                        style.text_decoration() == TextDecoration::Underline,
+                    )
+                    .map_err(|e| ui_error("draw_string", e))?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn to_screen(p: &LayoutPoint) -> (i64, i64) {
+    (p.x() + CONTENT_ORIGIN_X, p.y() + CONTENT_ORIGIN_Y)
+}
+
+fn clip_rect(x: i64, y: i64, w: i64, h: i64) -> Option<(i64, i64, i64, i64)> {
+    let left = x.max(CONTENT_ORIGIN_X);
+    let top = y.max(CONTENT_ORIGIN_Y);
+    let right = (x + w).min(CONTENT_ORIGIN_X + CONTENT_AREA_WIDTH);
+    let bottom = (y + h).min(CONTENT_ORIGIN_Y + CONTENT_AREA_HEIGHT);
+
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((left, top, right - left, bottom - top))
+}
+
+fn is_visible_origin(x: i64, y: i64) -> bool {
+    x >= CONTENT_ORIGIN_X
+        && x < CONTENT_ORIGIN_X + CONTENT_AREA_WIDTH
+        && y >= CONTENT_ORIGIN_Y
+        && y < CONTENT_ORIGIN_Y + CONTENT_AREA_HEIGHT
+}
+
+fn string_size(font_size: &FontSize) -> StringSize {
+    match font_size {
+        FontSize::Medium => StringSize::Medium,
+        // FontSize::XLarge is 2x glyphs; StringSize::XLarge is 3x — different scales.
+        FontSize::XLarge => StringSize::Large,
+        FontSize::XXLarge => StringSize::XLarge,
+    }
+}
+
+fn ui_error(context: &str, e: OsError) -> Error {
+    Error::InvalidUI(format!("{} failed: {:#?}", context, e))
 }
