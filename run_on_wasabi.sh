@@ -40,4 +40,21 @@ if [ ! -f $MAKEFILE_PATH ]; then
 fi
 
 make build
+
+# Wasabi copies default/init.txt into the FAT image. That file only brings the
+# network up; it never launches the app binary that run_with_app.sh copies in.
+# Append the app name for this run, then restore the upstream file on exit.
+INIT_FILE="$OS_PATH/default/init.txt"
+INIT_BACKUP="$OS_PATH/default/init.txt.saba_bak"
+if ! grep -qx "$APP_NAME" "$INIT_FILE"; then
+  cp "$INIT_FILE" "$INIT_BACKUP"
+  printf '\n%s\n' "$APP_NAME" >> "$INIT_FILE"
+  restore_init() {
+    if [ -f "$INIT_BACKUP" ]; then
+      mv "$INIT_BACKUP" "$INIT_FILE"
+    fi
+  }
+  trap restore_init EXIT
+fi
+
 $OS_PATH/scripts/run_with_app.sh ./target/x86_64-unknown-none/release/$APP_NAME

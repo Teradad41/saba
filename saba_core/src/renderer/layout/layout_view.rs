@@ -65,6 +65,7 @@ impl LayoutView {
         previous_sibling_size: Option<LayoutSize>,
     ) {
         if let Some(n) = node {
+            let parent_point_for_siblings = parent_point.clone();
             n.borrow_mut().compute_position(
                 parent_point,
                 previous_sibling_kind,
@@ -77,6 +78,15 @@ impl LayoutView {
                 &first_child,
                 n.borrow().point(),
                 LayoutObjectKind::Block,
+                None,
+                None,
+            );
+
+            let next_sibling = n.borrow().next_sibling();
+            Self::calculate_node_position(
+                &next_sibling,
+                parent_point_for_siblings,
+                n.borrow().kind(),
                 Some(n.borrow().point()),
                 Some(n.borrow().size()),
             );
@@ -373,5 +383,34 @@ mod tests {
             .borrow()
             .next_sibling()
             .is_none());
+    }
+
+    #[test]
+    fn test_block_sibling_position() {
+        let html = "<html><head></head><body><p>a</p><p>b</p></body></html>".to_string();
+        let layout_view = create_layout_view(html);
+
+        let body = layout_view.root().expect("root should exist");
+        let first_p = body
+            .borrow()
+            .first_child()
+            .expect("first p should exist");
+        let second_p = first_p
+            .borrow()
+            .next_sibling()
+            .expect("second p should exist");
+
+        assert!(first_p.borrow().size().height() > 0);
+        assert!(second_p.borrow().size().height() > 0);
+
+        assert_eq!(first_p.borrow().point().x(), second_p.borrow().point().x());
+        assert!(second_p.borrow().point().y() > first_p.borrow().point().y());
+        assert_eq!(body.borrow().point().y(), first_p.borrow().point().y());
+
+        let first_text = first_p
+            .borrow()
+            .first_child()
+            .expect("text under first p");
+        assert_eq!(first_p.borrow().point().y(), first_text.borrow().point().y());
     }
 }
