@@ -1,7 +1,9 @@
 use crate::alloc::string::ToString;
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::string::String;
 use core::cell::RefCell;
+use net_wasabi::http::HttpClient;
 use noli::error::Error as OsError;
 use noli::error::Result as OsResult;
 use noli::prelude::SystemApi;
@@ -16,6 +18,7 @@ use saba_core::error::Error;
 use saba_core::http::HttpResponse;
 use saba_core::renderer::layout::computed_style::{FontSize, TextDecoration};
 use saba_core::renderer::layout::layout_object::LayoutPoint;
+use saba_core::url::Url;
 
 const SAMPLE_HTML: &str = r#"<html><head><style>
   h1 { background-color: lightgray; }
@@ -33,6 +36,7 @@ static CONTENT_ORIGIN_Y: i64 = TOOLBAR_HEIGHT + WINDOW_PADDING;
 pub struct WasabiUI {
     browser: Rc<RefCell<Browser>>,
     window: Window,
+    input_url: String,
 }
 
 impl WasabiUI {
@@ -48,6 +52,7 @@ impl WasabiUI {
                 WINDOW_HEIGHT,
             )
             .unwrap(),
+            input_url: String::new(),
         }
     }
 
@@ -61,6 +66,7 @@ impl WasabiUI {
 
     fn run_app(&mut self) -> Result<(), Error> {
         loop {
+            self.handle_key_input()?;
             self.handle_mouse_input()?;
         }
     }
@@ -72,6 +78,7 @@ impl WasabiUI {
                 error
             )));
         }
+        self.update_address_bar()?;
         self.render_page(SAMPLE_HTML)?;
         self.window.flush();
         Ok(())
@@ -107,22 +114,97 @@ impl WasabiUI {
         Ok(())
     }
 
-    fn handle_mouse_input(&mut self) -> Result<(), Error> {
-        if let Some(MouseEvent {
-            button: _,
-            position,
-        }) = Api::get_mouse_cursor_info()
-        {
-            println!("mouse position: {:?}", position);
+    fn handle_key_input(&mut self) -> Result<(), Error> {
+        let Some(key) = Api::read_key() else {
+            return Ok(());
+        };
+
+        match key {
+            '\n' | '\r' => self.navigate()?,
+            // '\x08' (BS) and '\u{7f}' (DEL) both mean backspace on different terminals.
+            '\x08' | '\u{7f}' => {
+                self.input_url.pop();
+                self.update_address_bar()?;
+            }
+            c if c.is_ascii_graphic() || c == ' ' => {
+                self.input_url.push(c);
+                self.update_address_bar()?;
+            }
+            _ => {}
         }
 
+        Ok(())
+    }
+
+    fn handle_mouse_input(&mut self) -> Result<(), Error> {
+        let _mouse: Option<MouseEvent> = Api::get_mouse_cursor_info();
+        Ok(())
+    }
+
+    fn update_address_bar(&mut self) -> Result<(), Error> {
+        self.window
+            .fill_rect(WHITE, 70, 2, WINDOW_WIDTH - 74, 2 + ADDRESS_BAR_HEIGHT)
+            .map_err(|e| ui_error("update address bar", e))?;
+
+        let max_chars = ((WINDOW_WIDTH - 80) / CHAR_WIDTH) as usize;
+        let visible = if self.input_url.len() > max_chars {
+            &self.input_url[..max_chars]
+        } else {
+            &self.input_url
+        };
+
+        self.window
+            .draw_string(BLACK, 74, 6, visible, StringSize::Medium, false)
+            .map_err(|e| ui_error("draw address bar text", e))?;
+
+        self.window.flush();
+        Ok(())
+    }
+
+    fn navigate(&mut self) -> Result<(), Error> {
+        let parsed = match Url::new(self.input_url.clone()).parse() {
+            Ok(url) => url,
+            Err(e) => {
+                println!("{}", e);
+                return Ok(());
+            }
+        };
+
+        let port = match parsed.port().parse::<u16>() {
+            Ok(port) => port,
+            Err(e) => {
+                println!("{}", e);
+                return Ok(());
+            }
+        };
+
+        let path = if parsed.searchpart().is_empty() {
+            parsed.path()
+        } else {
+            format!("{}?{}", parsed.path(), parsed.searchpart())
+        };
+
+        let response = match HttpClient::new().get(parsed.host(), port, path) {
+            Ok(response) => response,
+            Err(e) => {
+                println!("{:#?}", e);
+                return Ok(());
+            }
+        };
+
+        self.apply_response(response)?;
+        self.update_address_bar()?;
+        self.window.flush();
         Ok(())
     }
 
     fn render_page(&mut self, html: &str) -> Result<(), Error> {
         let raw = format!("HTTP/1.1 200 OK\nContent-Type: text/html\n\n{}", html);
         let response = HttpResponse::new(raw)?;
+        self.apply_response(response)
+    }
 
+    fn apply_response(&mut self, response: HttpResponse) -> Result<(), Error> {
         {
             let page = self.browser.borrow().current_page();
             page.borrow_mut().receive_response(response);

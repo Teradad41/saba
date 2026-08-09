@@ -145,6 +145,7 @@ dependencies = [
 name = "ui_wasabi"
 version = "0.1.0"
 dependencies = [
+ "net_wasabi",
  "noli",
  "saba_core",
 ]

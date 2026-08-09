@@ -7,4 +7,5 @@ edition = "2021"
 
 [dependencies]
 saba_core = { path = "../../saba_core" }
+net_wasabi = { path = "../../net/wasabi" }
 noli = { git = "https://github.com/hikalium/wasabi.git", branch = "for_saba" }
