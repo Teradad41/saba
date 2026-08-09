@@ -35,10 +35,7 @@ impl Url {
     }
 
     fn is_http(&self) -> bool {
-        if self.url.contains("http://") {
-            return true;
-        }
-        false
+        self.url.starts_with("http://")
     }
 
     fn extract_host(&self) -> String {
@@ -190,5 +187,11 @@ mod tests {
         let url = "https://example.com:8080/index.html".to_string();
         let expected = Err("Only HTTP scheme is supported.".to_string());
         assert_eq!(expected, Url::new(url).parse());
+    }
+
+    #[test]
+    fn test_http_prefix_not_confused_with_https() {
+        let url = "https://example.com".to_string();
+        assert!(Url::new(url).parse().is_err());
     }
 }

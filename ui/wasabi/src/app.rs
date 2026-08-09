@@ -162,20 +162,25 @@ impl WasabiUI {
     }
 
     fn navigate(&mut self) -> Result<(), Error> {
-        let parsed = match Url::new(self.input_url.clone()).parse() {
+        let url_text = normalize_input_url(&self.input_url);
+        if url_text.is_empty() {
+            return self.show_error("Enter a URL.");
+        }
+        if url_text.starts_with("https://") {
+            return self.show_error("HTTPS is not supported. Use http://");
+        }
+
+        self.input_url = url_text.clone();
+        self.update_address_bar()?;
+
+        let parsed = match Url::new(url_text).parse() {
             Ok(url) => url,
-            Err(e) => {
-                println!("{}", e);
-                return Ok(());
-            }
+            Err(e) => return self.show_error(&e),
         };
 
         let port = match parsed.port().parse::<u16>() {
             Ok(port) => port,
-            Err(e) => {
-                println!("{}", e);
-                return Ok(());
-            }
+            Err(e) => return self.show_error(&format!("Invalid port: {}", e)),
         };
 
         let path = if parsed.searchpart().is_empty() {
@@ -186,13 +191,23 @@ impl WasabiUI {
 
         let response = match HttpClient::new().get(parsed.host(), port, path) {
             Ok(response) => response,
-            Err(e) => {
-                println!("{:#?}", e);
-                return Ok(());
-            }
+            Err(e) => return self.show_error(&format!("{:?}", e)),
         };
 
         self.apply_response(response)?;
+        self.update_address_bar()?;
+        self.window.flush();
+        Ok(())
+    }
+
+    fn show_error(&mut self, message: &str) -> Result<(), Error> {
+        println!("{}", message);
+        let safe = message.replace('<', "").replace('>', "");
+        let html = format!(
+            "<html><head></head><body><h1>Error</h1><p>{}</p></body></html>",
+            safe
+        );
+        self.render_page(&html)?;
         self.update_address_bar()?;
         self.window.flush();
         Ok(())
@@ -283,6 +298,17 @@ impl WasabiUI {
 
         Ok(())
     }
+}
+
+fn normalize_input_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    format!("http://{}", trimmed)
 }
 
 fn to_screen(p: &LayoutPoint) -> (i64, i64) {
